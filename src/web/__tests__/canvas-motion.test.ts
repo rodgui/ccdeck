@@ -274,8 +274,7 @@ type Press = [selector: string, scale: string, prop: "transform" | "scale"];
  *  it is the spec for what a pressable control does rather than a record of
  *  which ones had been got to. */
 const PRESSES: Press[] = [
-  [".session-history-filter:active:not(:focus-visible)", "0.97", "transform"],
-  [".session-history-row:active:not(:disabled):not(:focus-visible)", "0.97", "transform"],
+  [".session-history-row:active:not([aria-disabled=\"true\"]):not(:focus-visible)", "0.97", "transform"],
   [".up-session-open:active", "0.97", "transform"],
   [".su-id summary:active", "0.97", "transform"],
   [".empty-hero .empty-help summary:active", "0.97", "transform"],
@@ -578,7 +577,7 @@ const EXEMPT: string[] = [
   // press would shift its title and figures under the pointer.
   ".fold-head",
   // Native Settings disclosures answer through expanded state, without moving labels.
-  ".ig-access summary", ".ig-token-help summary", ".settings-row-details summary",
+  ".ig-access summary", ".ig-token-help summary", ".settings-row-details summary", ".session-list .sl-filters summary",
   // What's new's disclosures are full-width reading rows: they answer through
   // the underlined label, the turning chevron and the expanded state, and a
   // row scaled on press would shift the words under the pointer. The Keyboard
@@ -869,6 +868,8 @@ const LIVE_PULSE = [
   // V4's card: the Working glyph breathes where the pill's dot did.
   '.agent-node .state-line[data-tone="active"] .state-mark',
   ".sl-dot.state-active::before",
+  // The Devices dialog's Working and Connecting marks, the list's dot again.
+  '.devices-dot[data-tone="active"]::before',
   ".tool-burst .tb-spin",
   ".detail .tool .name .status-dot.inflight::before",
 ];

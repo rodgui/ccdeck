@@ -1,10 +1,12 @@
 // GET /api/session/transcript?session=<id>&provider=<claude|codex>
 //   [&since=<version>] or [&before=<cursor>[&after=<cursor>]].
 // Chat reads one transcript already tracked by the Claude output watch or
-// the Codex rollout watcher. Requests without provider use Claude.
+// the Codex rollout watcher, or listed by Session history (a saved
+// conversation the deck never watched). Requests without provider use Claude.
 //
 // THE ID IS A KEY AND NOTHING ELSE. It is checked against a short alphabet
-// before anything is looked up, and then only asks the watch's map for a path;
+// before anything is looked up, and then only asks the watch's map, or Session
+// history's listing, for a path;
 // no path is built from it and none is taken from the request. Anything the
 // route will not read gets the same answer, so the route never tells which
 // files exist. What is refused: an id the deck does not know; a stored path
@@ -46,9 +48,10 @@
 // on whole lines. A cursor is held to the file as it is now: an offset inside
 // it, at the start of a line, of the same file (device and inode). Anything
 // else is a 400 with a short reason, never a path.
+import { openClaudeProfileFile, profileForSession, profileTranscriptPath, splitProfileSessionId } from "./claude-profiles.mjs";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, dirname, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { lstat as fsLstat, open as fsOpen, realpath as fsRealpath } from "node:fs/promises";
 import { send } from "./http-io.mjs";
 import { claudeTranscriptRoots, isClaudeTranscriptPath } from "./transcript-gate.mjs";
@@ -58,6 +61,7 @@ import { rolloutNameId } from "./codex-dir.mjs";
 import { codexProfileSessionDirs } from "./codex-profiles.mjs";
 import { codexTranscriptPath } from "./codex-watch.mjs";
 import { handoffContinued } from "./ghostty-handoff.mjs";
+import { savedTranscriptPath } from "./session-history.mjs";
 
 export const SESSION_TRANSCRIPT_ROUTE = "/api/session/transcript";
 
@@ -268,19 +272,29 @@ export async function handleSessionTranscript(req, res, io = {}) {
   if (query.reason) return send(res, 400, { ok: false, reason: query.reason });
   const { session, provider, continuation } = query;
   const codex = provider === "codex";
+  const identity = splitProfileSessionId(session);
+  const profile = identity && !codex ? profileForSession(session) : null;
+  if (identity && !profile) return unknown(res);
   const pathOf = io.pathOf ?? (codex ? codexTranscriptPath : sid => outputWatch.pathOf(sid));
   const allowed = codex ? (path, roots) => isCodexTranscriptPath(path, roots, session) : isClaudeTranscriptPath;
   const realpath = io.realpath ?? fsRealpath;
   let read;
   let next = null;
   try {
-    const path = pathOf(session);
+    let path = pathOf(session);
+    // A saved conversation chosen from Session history has not been watched,
+    // so the watch has no path for it: the history scan's is used instead,
+    // and goes through the same gates below.
+    if (typeof path !== "string" && !continuation) path = await (io.savedPathOf ?? savedTranscriptPath)(provider, session);
     if (typeof path !== "string") return unknown(res);
-    const roots = await (io.roots ?? (codex ? codexProfileSessionDirs : claudeTranscriptRoots))();
+    if (profile && !profileTranscriptPath(profile, path, identity.nativeId)) return unknown(res);
+    const roots = profile ? [join(profile.configDir, "projects")]
+      : await (io.roots ?? (codex ? codexProfileSessionDirs : claudeTranscriptRoots))();
     if (!(io.isTranscriptPath ?? allowed)(path, roots)) return unknown(res);
     read = await readWindow(path, {
-      lstat: io.lstat ?? fsLstat, open: io.open ?? fsOpen,
-      realpath, roots, allowed,
+      lstat: io.lstat ?? fsLstat, open: profile ? openClaudeProfileFile : io.open ?? fsOpen,
+      realpath, roots,
+      allowed: profile ? candidate => !!profileTranscriptPath(profile, candidate, identity.nativeId) : allowed,
     }, query);
     if (continuation && read?.lines && basename(path) === `${session}.jsonl`) {
       const candidate = continuedSession(read.lines, session);

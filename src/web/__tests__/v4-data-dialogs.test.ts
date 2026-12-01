@@ -465,7 +465,7 @@ describe("Tool call", () => {
 
 describe("Context breakdown", () => {
   it("opens with the approximation line at 12/16 muted, in the body, and no subtitle in the header", () => {
-    expect(context).toContain('{meta && !snapshot && <p className="ctx-approx">{capitalFirst(copy.subtitle)}</p>}');
+    expect(context).toContain('{meta && !snapshot && usageKnown && <p className="ctx-approx">{capitalFirst(contextNote)}</p>}');
     expect(context).not.toContain("ctx-modal-sub");
     expect(px(decl(".ctx-approx", "font-size"))).toBe(12);
     expect(decl(".ctx-approx", "color")).toBe("var(--muted)");
@@ -543,7 +543,7 @@ describe("Session recap", () => {
     for (const key of ["spend", "agents", "subagents", "toolCalls", "prompts", "errors"]) expect(recap, key).toContain(`insights.summary.${key}`);
     expect(recap).toContain('t("insights.usage.tokens")');
     expect(recap).not.toContain("summary.errCount > 0 && <Stat");
-    expect(recap).toContain("title={sessionSpendLabel()}");
+    expect(recap).toContain('title={summary.priced ? sessionSpendLabel() : t("board.list.filters.costUnavailable")}');
   });
 
   it("keeps the model chips and the cost split, and sets the tools as chips and the opening prompt as plain text", () => {

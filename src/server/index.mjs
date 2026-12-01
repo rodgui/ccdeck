@@ -89,6 +89,7 @@ import { ccProjectSlug } from "./claude-dir.mjs";
 export { ccProjectSlug };
 // The Codex half of capture: the rollouts directory tailed for its events —
 // see codex-watch.mjs.
+import { activeClaudeProfiles, primaryClaudeProfile } from "./claude-profiles.mjs";
 import { createClaudeRecovery } from "./claude-recovery.mjs";
 import { startCodexWatcher } from "./codex-watch.mjs";
 // Exported from this file before they moved, and still. scanCodexNow is new,
@@ -196,6 +197,11 @@ import { handleCcusage, handleCcusageSession, handleCodexQuota, handleCodexUsage
 // Connected trackers (#2178) and each provider's own reads. See
 // integrations/routes.mjs; nothing in it is shared with paired decks.
 import { handleIntegrations } from "./integrations/routes.mjs";
+// The machines this deck reaches over SSH and the sessions on them — see
+// device-routes.mjs. Local to this deck; nothing in it is offered to paired decks.
+import {
+  handleDeviceAdd, handleDeviceDisconnect, handleDeviceList, handleDeviceRemove, handleDeviceSessions, handleDeviceTest, handleDeviceTrust, handleDeviceWorkspace,
+} from "./device-routes.mjs";
 // The Command Panel's eight routes, every one absent while the panel is
 // switched off and answered by the optional local engine while it is on —
 // see terminal-routes.mjs — its folder check, which the deck answers itself
@@ -290,13 +296,13 @@ async function accountRoute(req, res, url, deps) {
 // server of its own: only a caller of startServer can, and nothing the deck
 // runs imports that backend, so no setting, variable, flag or request reaches
 // it.
-export async function startServer({ port = 4317, host = "127.0.0.1", persist = null, portRange = [4318, 4400], workspace = "", codex = true, claude = true, onRestart = null, onStop = null, cswapQuiet = null, terminal = {}, account = {} } = {}) {
+export async function startServer({ port = 4317, host = "127.0.0.1", persist = null, portRange = [4318, 4400], workspace = "", codex = true, claude = true, legacyClaudeAccounts = true, legacyClaudeCapture = true, onRestart = null, onStop = null, cswapQuiet = null, terminal = {}, account = {} } = {}) {
   startQuotaHistory();
   startQuotaCloses();
   await startToolAudit();
   armLifecycle({ onRestart, onStop, persist, onSelfUpdate: () => reporter.noteSelfUpdate() });
   // Which tree and which CLIs, normalised once — see setDeckScope.
-  setDeckScope({ workspace, claude, codex });
+  setDeckScope({ workspace, claude, codex, legacyClaudeCapture });
   // Whether the Command Panel's switch is offered here, asked once: the
   // platform's answer, nothing loaded, unless a test-only preview option is
   // handed on Windows (command-panel-platform.mjs).
@@ -309,7 +315,7 @@ export async function startServer({ port = 4317, host = "127.0.0.1", persist = n
   // The repair a paused Claude account used to wait on a `resume` press for:
   // handed to the roster read here, by the server that is actually running,
   // rather than wired at import — see wireStaleCopyRepair.
-  if (deckProviders().claude) {
+  if (deckProviders().claude && legacyClaudeAccounts) {
     wireStaleCopyRepair();
     // Which accounts the deck signed in, and the prompt for one whose login
     // has stopped working (#1893).
@@ -499,7 +505,7 @@ export async function startServer({ port = 4317, host = "127.0.0.1", persist = n
     }
     if (req.method === "GET"  && url.pathname === "/api/codex-quota") return guard(handleCodexQuota(req, res), res);
     if (req.method === "GET"  && url.pathname === "/api/ccusage")     return guard(handleCcusage(req, res), res);
-    if (req.method === "GET"  && url.pathname === "/api/ccusage/session") return guard(handleCcusageSession(req, res), res);
+    if (req.method === "GET"  && url.pathname === "/api/ccusage/session") return guard(handleCcusageSession(req, res, { legacyClaudeAccounts }), res);
     if (req.method === "GET"  && url.pathname === "/api/provider-status") return guard(handleProviderStatus(req, res), res);
     if (req.method === "GET"  && url.pathname === "/api/browser-watch") return guard(handleBrowserWatch(req, res), res);
     if (req.method === "POST" && url.pathname === "/api/browser-watch") return guard(handleBrowserWatchSettings(req, res), res);
@@ -545,6 +551,17 @@ export async function startServer({ port = 4317, host = "127.0.0.1", persist = n
     if (req.method === "GET"  && url.pathname === "/api/good-life-radio") return guard(handleGoodLifeRadio(req, res), res);
     if (req.method === "GET"  && url.pathname === "/api/cafe-music-bgm") return guard(handleCafeMusicBgm(req, res), res);
     if (url.pathname === "/api/integrations" || url.pathname.startsWith("/api/integrations/")) return guard(handleIntegrations(req, res, url), res);
+    // Devices over SSH (device-routes.mjs). The two reads are in GUARDED_READS
+    // and the POSTs are mutations like any other, spelled out one by one so
+    // the gate tests that read the routes from this source see each of them.
+    if (req.method === "GET"  && url.pathname === "/api/devices")            return guard(handleDeviceList(req, res), res);
+    if (req.method === "GET"  && url.pathname === "/api/devices/sessions")   return guard(handleDeviceSessions(req, res, url), res);
+    if (req.method === "POST" && url.pathname === "/api/devices/workspace") return guard(handleDeviceWorkspace(req, res, terminalUpgradeOptions(terminal)), res);
+    if (req.method === "POST" && url.pathname === "/api/devices/add")        return guard(handleDeviceAdd(req, res), res);
+    if (req.method === "POST" && url.pathname === "/api/devices/remove")     return guard(handleDeviceRemove(req, res), res);
+    if (req.method === "POST" && url.pathname === "/api/devices/test")       return guard(handleDeviceTest(req, res), res);
+    if (req.method === "POST" && url.pathname === "/api/devices/trust")      return guard(handleDeviceTrust(req, res), res);
+    if (req.method === "POST" && url.pathname === "/api/devices/disconnect") return guard(handleDeviceDisconnect(req, res), res);
 
     // Through writeJsonArray rather than `send`, and through `guard` like every
     // route above it: this is the one answer whose size is the ring's size, and
@@ -738,12 +755,15 @@ export async function startServer({ port = 4317, host = "127.0.0.1", persist = n
         server.once("close", () => { void liveAccounts.stopCodexLiveAccounts(liveOptions); });
       }
       if (claude) {
-        const recovery = createClaudeRecovery({ workspace });
-        const recover = () => { void recovery.scan().catch(() => {}); };
+        const recoveries = [
+          ...(!legacyClaudeCapture || primaryClaudeProfile() ? [] : [createClaudeRecovery({ workspace })]),
+          ...activeClaudeProfiles().map(profile => createClaudeRecovery({ workspace, home: profile.configDir, profile })),
+        ];
+        const recover = () => { for (const recovery of recoveries) void recovery.scan().catch(() => {}); };
         recover();
         const timer = setInterval(recover, 1500);
         timer.unref?.();
-        server.once("close", () => { clearInterval(timer); recovery.stop(); });
+        server.once("close", () => { clearInterval(timer); for (const recovery of recoveries) recovery.stop(); });
       }
       // What a session is producing between its tool calls. Claude only — it
       // reads `transcript_path`, which Codex hooks never send — and unref'd
@@ -771,7 +791,7 @@ export async function startServer({ port = 4317, host = "127.0.0.1", persist = n
       // ticks wait for `cswapQuiet`, the launcher's word that claude-swap is not
       // being installed or upgraded underneath them (#1043) — null from every
       // caller with nothing to wait for.
-      cswapAutoModule().then(m => m.initCswapAuto({ after: cswapQuiet })).catch(() => {});
+      if (legacyClaudeAccounts) cswapAutoModule().then(m => m.initCswapAuto({ after: cswapQuiet })).catch(() => {});
       // Codex's Auto-switch, on the deck's own loop. A settings read a minute
       // unless somebody turned it on (codex-auto.mjs). Each tick tells the
       // account notifications what it did, for the swap notice.
@@ -779,15 +799,16 @@ export async function startServer({ port = 4317, host = "127.0.0.1", persist = n
       // The account notifications' own quota reads, for the providers this deck
       // watches. Idle — a check of two switches every couple of minutes — unless
       // the threshold or the reset notification is on.
-      startAccountWatch({ providers: deckProviders });
+      const quotaProviders = () => ({ ...deckProviders(), claude: claude && legacyClaudeAccounts });
+      startAccountWatch({ providers: quotaProviders });
       // How full each quota window was at its reset: claude-swap's store read
       // every few minutes, and one fresh reading before each weekly reset.
-      startQuotaCloseWatch({ providers: deckProviders });
+      startQuotaCloseWatch({ providers: quotaProviders });
       // The account-projects rollup: fold Claude transcripts into a per-account,
       // per-project token tally, incrementally. Claude only — it reads Claude
       // transcripts — best effort, and its timer is unref'd so it never holds
       // the process open.
-      if (claude) getProjectRollup().catch(() => {});
+      if (claude && legacyClaudeAccounts) getProjectRollup().catch(() => {});
       return server;
     } catch (err) {
       lastErr = err;
